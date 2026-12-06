@@ -2,6 +2,7 @@ package outbound
 
 import (
 	"context"
+	"net"
 	"sync"
 
 	"github.com/xtls/xray-core/transport/internet/stat"
@@ -21,6 +22,10 @@ func newCancellationBoundConnection(ctx context.Context, conn stat.Connection) *
 	bound := &cancellationBoundConnection{Connection: conn}
 	bound.stop = context.AfterFunc(ctx, func() { bound.close() })
 	return bound
+}
+
+func (c *cancellationBoundConnection) UnwrapCancellation() net.Conn {
+	return c.Connection
 }
 
 func (c *cancellationBoundConnection) Close() error {

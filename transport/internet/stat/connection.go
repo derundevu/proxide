@@ -42,3 +42,12 @@ func TryUnwrapStatsConn(conn net.Conn) net.Conn {
 	}
 	return conn
 }
+
+// UnwrapCancellation exposes the concrete transport for protocol inspection
+// and raw copying. The original wrapper still owns Close and its callback.
+func UnwrapCancellation(conn net.Conn) net.Conn {
+	if bound, ok := conn.(interface{ UnwrapCancellation() net.Conn }); ok {
+		return bound.UnwrapCancellation()
+	}
+	return conn
+}

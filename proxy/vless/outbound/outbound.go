@@ -250,6 +250,7 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 		requestAddons.Flow = requestAddons.Flow[:16]
 		fallthrough
 	case vless.XRV:
+		iConn = stat.UnwrapCancellation(iConn)
 		ob.CanSpliceCopy.Store(2)
 		switch request.Command {
 		case protocol.RequestCommandUDP:

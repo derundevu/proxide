@@ -678,7 +678,7 @@ type CloseNotifySuppressor interface {
 // if the XTLS direct copy mode is enabled and cause TLS BAD_RECORD_MAC on users' browser
 // Close the underlying connection directly to avoid this issue.
 func SuppressOuterCloseNotify(conn net.Conn) {
-	if suppressor, ok := stat.TryUnwrapStatsConn(conn).(CloseNotifySuppressor); ok {
+	if suppressor, ok := stat.UnwrapCancellation(stat.TryUnwrapStatsConn(conn)).(CloseNotifySuppressor); ok {
 		suppressor.SuppressCloseNotify()
 	}
 }
@@ -700,6 +700,7 @@ func UnwrapRawConn(conn net.Conn) (net.Conn, stats.Counter, stats.Counter) {
 			readCounter = statConn.ReadCounter
 			writerCounter = statConn.WriteCounter
 		}
+		conn = stat.UnwrapCancellation(conn)
 
 		if !isEncryption { // avoids double penetration
 			if xc, ok := conn.(*tls.Conn); ok {
