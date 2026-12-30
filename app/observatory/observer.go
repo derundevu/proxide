@@ -7,25 +7,20 @@ import (
 	"sync"
 	"time"
 
-	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/app/outbound"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/common/signal/done"
-	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/extension"
-	"github.com/xtls/xray-core/features/outbound"
-	"github.com/xtls/xray-core/features/routing"
 	"google.golang.org/protobuf/proto"
 )
 
 type Observer struct {
 	config *Config
 	ctx    context.Context
+	cancel context.CancelFunc
 
 	statusLock sync.Mutex
 	status     []*OutboundStatus
-
-	finished *done.Instance
 
 	ohm        outbound.Manager
 	dispatcher routing.Dispatcher
@@ -37,34 +32,32 @@ func (o *Observer) GetObservation(ctx context.Context) (proto.Message, error) {
 	return proto.Clone(&ObservationResult{Status: o.status}), nil
 }
 
-func (o *Observer) Type() interface{} {
-	return extension.ObservatoryType()
-}
-
 func (o *Observer) Start() error {
 	if o.config != nil && len(o.config.SubjectSelector) != 0 {
-		o.finished = done.New()
 		go o.background()
 	}
 	return nil
 }
 
 func (o *Observer) Close() error {
-	if o.finished != nil {
-		return o.finished.Close()
-	}
+	o.cancel()
 	return nil
 }
 
-func (o *Observer) background() {
-	for !o.finished.Done() {
-		hs, ok := o.ohm.(outbound.HandlerSelector)
-		if !ok {
-			errors.LogInfo(o.ctx, "outbound.Manager is not a HandlerSelector")
-			return
-		}
+func (o *Observer) sleep(d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true
+	case <-o.ctx.Done():
+		return false
+	}
+}
 
-		outbounds := hs.Select(o.config.SubjectSelector)
+func (o *Observer) background() {
+	for o.ctx.Err() == nil {
+		outbounds := o.ohm.Select(o.config.SubjectSelector)
 
 		o.clearRemovedOutbounds(outbounds)
 
@@ -75,7 +68,9 @@ func (o *Observer) background() {
 
 		if len(outbounds) == 0 {
 			errors.LogWarning(o.ctx, "no outbound matches subjectSelector ", o.config.SubjectSelector)
-			time.Sleep(sleepTime)
+			if !o.sleep(sleepTime) {
+				return
+			}
 			continue
 		}
 
@@ -84,10 +79,9 @@ func (o *Observer) background() {
 			for _, v := range outbounds {
 				result := o.probe(v)
 				o.updateStatusForResult(v, &result)
-				if o.finished.Done() {
+				if !o.sleep(sleepTime) {
 					return
 				}
-				time.Sleep(sleepTime)
 			}
 			continue
 		}
@@ -105,11 +99,13 @@ func (o *Observer) background() {
 		for range outbounds {
 			select {
 			case <-ch:
-			case <-o.finished.Wait():
+			case <-o.ctx.Done():
 				return
 			}
 		}
-		time.Sleep(sleepTime)
+		if !o.sleep(sleepTime) {
+			return
+		}
 	}
 }
 
@@ -179,26 +175,13 @@ func (o *Observer) findStatusLocationLockHolderOnly(outbound string) int {
 	return -1
 }
 
-func New(ctx context.Context, config *Config) (*Observer, error) {
-	var outboundManager outbound.Manager
-	var dispatcher routing.Dispatcher
-	err := core.RequireFeatures(ctx, func(om outbound.Manager, rd routing.Dispatcher) {
-		outboundManager = om
-		dispatcher = rd
-	})
-	if err != nil {
-		return nil, errors.New("Cannot get depended features").Base(err)
-	}
+func New(ctx context.Context, config *Config, outboundManager outbound.Manager, dispatcher routing.Dispatcher) *Observer {
+	ctx, cancel := context.WithCancel(ctx)
 	return &Observer{
 		config:     config,
 		ctx:        ctx,
+		cancel:     cancel,
 		ohm:        outboundManager,
 		dispatcher: dispatcher,
-	}, nil
-}
-
-func init() {
-	common.Must(common.RegisterConfig((*Config)(nil), func(ctx context.Context, config interface{}) (interface{}, error) {
-		return New(ctx, config.(*Config))
-	}))
+	}
 }

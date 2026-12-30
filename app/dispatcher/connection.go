@@ -6,9 +6,8 @@ import (
 
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/pipe"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/transport"
-	"github.com/xtls/xray-core/transport/pipe"
 )
 
 // ConnectionObserver belongs to one dispatcher instance. Callbacks must not call
@@ -143,7 +142,7 @@ func observeDownload(observation *session.ConnectionObservationHandle, network n
 	}
 }
 
-func observeLink(link *transport.Link, observation *session.ConnectionObservationHandle, network net.Network) {
+func observeLink(link *buf.Link, observation *session.ConnectionObservationHandle, network net.Network) {
 	// WrapLink provides timeout reads. Hook the original pipe where possible;
 	// otherwise count at the wrapper, before cached sniff data is replayed.
 	reader := link.Reader.(*buf.TimeoutWrapperReader)
@@ -160,7 +159,7 @@ func observeLinkWriter(writer buf.Writer, observation *session.ConnectionObserva
 	case *pipe.Writer:
 		writer.SetWriteObserver(observeDownload(observation, network))
 		return writer
-	case *SizeStatWriter:
+	case *buf.SizeStatWriter:
 		writer.Writer = observeLinkWriter(writer.Writer, observation, network)
 		return writer
 	default:

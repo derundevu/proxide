@@ -2,12 +2,10 @@
 package session // import "github.com/xtls/xray-core/common/session"
 
 import (
-	"context"
 	"math/rand"
 	"sync/atomic"
 
 	c "github.com/xtls/xray-core/common/ctx"
-	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/geodata"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
@@ -22,15 +20,6 @@ func NewID() c.ID {
 		if id != 0 {
 			return id
 		}
-	}
-}
-
-// ExportIDToError transfers session.ID into an error object, for logging purpose.
-// This can be used with error.WriteToLog().
-func ExportIDToError(ctx context.Context) errors.ExportOption {
-	id := c.IDFromContext(ctx)
-	return func(h *errors.ExportOptionHolder) {
-		h.SessionID = uint32(id)
 	}
 }
 
@@ -122,12 +111,6 @@ type Content struct {
 
 	// Dispatcher-only admission fence, shared by nested dispatch contexts.
 	connectionObservationDisabled atomic.Bool
-}
-
-// Sockopt is the settings for socket connection.
-type Sockopt struct {
-	// Mark of the socket connection.
-	Mark int32
 }
 
 // SetAttribute attaches additional string attributes to content.

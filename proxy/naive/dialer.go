@@ -45,7 +45,7 @@ func (d *socketDialer) DialContext(ctx context.Context, network string, address 
 		// Resolve before endpoint pinning, using the same preferred/fallback
 		// families and sendThrough constraint as Xray's normal socket path.
 		// Even soft UseIP failures must not fall back to the system resolver.
-		ips, err = internet.LookupForIP(d.server.Address.Domain(), d.strategy, source)
+		ips, err = internet.LookupForIP(ctx, d.server.Address.Domain(), d.strategy, source)
 		if err != nil {
 			return nil, fmt.Errorf("naive: resolve proxy endpoint through Xray DNS: %w", err)
 		}

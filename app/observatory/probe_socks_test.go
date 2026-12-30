@@ -1,4 +1,4 @@
-package observatory
+package observatory_test
 
 import (
 	"context"
@@ -9,12 +9,12 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/app/dispatcher"
+	"github.com/xtls/xray-core/app/observatory"
 	"github.com/xtls/xray-core/app/proxyman"
 	v2net "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/proxy/socks"
 )
 
@@ -115,10 +115,9 @@ func TestProbeCancellationClosesStalledSOCKSHandshake(t *testing.T) {
 				if cancelRequest {
 					timeout = 5 * time.Second
 				}
-				result := make(chan ProbeResult, 1)
+				result := make(chan observatory.ProbeResult, 1)
 				go func() {
-					d := instance.GetFeature(routing.DispatcherType()).(routing.Dispatcher)
-					result <- Probe(ctx, d, "member", "http://probe.invalid/health", timeout)
+					result <- observatory.Probe(ctx, instance.Dispatcher, "member", "http://probe.invalid/health", timeout)
 				}()
 				select {
 				case <-started:

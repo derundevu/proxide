@@ -13,14 +13,14 @@ import (
 	"github.com/xtls/xray-core/app/dispatcher"
 	"github.com/xtls/xray-core/app/proxyman"
 	outboundmanager "github.com/xtls/xray-core/app/proxyman/outbound"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/transport"
+	xruntime "github.com/xtls/xray-core/core/runtime"
 )
 
 type flowObservation struct {
@@ -71,15 +71,15 @@ func (o *flowObservation) wait(t *testing.T) {
 }
 
 type flowHandler struct {
-	run func(context.Context, *transport.Link)
+	run func(context.Context, *buf.Link)
 }
 
-func (*flowHandler) Start() error                                         { return nil }
-func (*flowHandler) Close() error                                         { return nil }
-func (*flowHandler) Tag() string                                          { return "selected" }
-func (*flowHandler) SenderSettings() *serial.TypedMessage                 { return nil }
-func (*flowHandler) ProxySettings() *serial.TypedMessage                  { return nil }
-func (h *flowHandler) Dispatch(ctx context.Context, link *transport.Link) { h.run(ctx, link) }
+func (*flowHandler) Start() error                                   { return nil }
+func (*flowHandler) Close() error                                   { return nil }
+func (*flowHandler) Tag() string                                    { return "selected" }
+func (*flowHandler) SenderSettings() *serial.TypedMessage           { return nil }
+func (*flowHandler) ProxySettings() *serial.TypedMessage            { return nil }
+func (h *flowHandler) Dispatch(ctx context.Context, link *buf.Link) { h.run(ctx, link) }
 
 type flowRoute struct{ routing.Route }
 
@@ -87,7 +87,6 @@ func (flowRoute) GetOutboundTag() string { return "selected" }
 func (flowRoute) GetRuleTag() string     { return "" }
 
 type flowRouter struct {
-	routing.Router
 	entered, proceed chan struct{}
 }
 
@@ -97,7 +96,7 @@ func (r *flowRouter) PickRoute(routing.Context) (routing.Route, error) {
 	return flowRoute{}, nil
 }
 
-func flowDispatcher(t *testing.T, handler *flowHandler, router routing.Router) (*dispatcher.DefaultDispatcher, *flowObservation) {
+func flowDispatcher(t *testing.T, handler *flowHandler, router *flowRouter) (*dispatcher.DefaultDispatcher, *flowObservation) {
 	t.Helper()
 	manager, err := outboundmanager.New(context.Background(), &proxyman.OutboundConfig{})
 	if err != nil {
@@ -109,8 +108,10 @@ func flowDispatcher(t *testing.T, handler *flowHandler, router routing.Router) (
 		}
 	}
 	d := new(dispatcher.DefaultDispatcher)
-	if err := d.Init(&dispatcher.Config{}, manager, router, nil, nil); err != nil {
-		t.Fatal(err)
+	if router != nil {
+		d.Init(manager, router, nil, nil, nil)
+	} else {
+		d.Init(manager, nil, nil, nil, nil)
 	}
 	o := &flowObservation{done: make(chan struct{})}
 	d.SetConnectionObserver(o)
@@ -119,7 +120,7 @@ func flowDispatcher(t *testing.T, handler *flowHandler, router routing.Router) (
 
 func TestConnectionOpenBeforeSniffAndFinalRouteSnapshot(t *testing.T) {
 	router := &flowRouter{entered: make(chan struct{}), proceed: make(chan struct{})}
-	d, observation := flowDispatcher(t, &flowHandler{run: func(_ context.Context, link *transport.Link) {
+	d, observation := flowDispatcher(t, &flowHandler{run: func(_ context.Context, link *buf.Link) {
 		mb, err := link.Reader.ReadMultiBuffer()
 		if err == nil {
 			link.Writer.WriteMultiBuffer(mb)
@@ -128,7 +129,7 @@ func TestConnectionOpenBeforeSniffAndFinalRouteSnapshot(t *testing.T) {
 		common.Interrupt(link.Reader)
 	}}, router)
 	ob := &session.Outbound{}
-	ctx := session.ContextWithOutbounds(context.WithValue(context.Background(), core.XrayKey(1), new(core.Instance)), []*session.Outbound{ob})
+	ctx := session.ContextWithOutbounds(xruntime.ContextWithInstance(context.Background(), new(core.Instance)), []*session.Outbound{ob})
 	ctx = session.ContextWithContent(ctx, &session.Content{SniffingRequest: session.SniffingRequest{Enabled: true, RouteOnly: true, OverrideDestinationForProtocol: []string{"http"}}})
 	destination := net.TCPDestination(net.LocalHostIP, 80)
 	link, err := d.Dispatch(ctx, destination)
@@ -187,7 +188,7 @@ func TestConnectionActualTCPHalfCloseBytes(t *testing.T) {
 			conn.Write(append([]byte("response:"), request...))
 		}
 	}()
-	d, observation := flowDispatcher(t, &flowHandler{run: func(ctx context.Context, link *transport.Link) {
+	d, observation := flowDispatcher(t, &flowHandler{run: func(ctx context.Context, link *buf.Link) {
 		defer common.Close(link.Writer)
 		defer common.Interrupt(link.Reader)
 		conn, err := stdnet.DialTimeout("tcp", listener.Addr().String(), time.Second)
@@ -260,7 +261,7 @@ func TestConnectionActualUDPAssociationDestinations(t *testing.T) {
 			}
 		}()
 	}
-	d, observation := flowDispatcher(t, &flowHandler{run: func(ctx context.Context, link *transport.Link) {
+	d, observation := flowDispatcher(t, &flowHandler{run: func(ctx context.Context, link *buf.Link) {
 		defer common.Close(link.Writer)
 		defer common.Interrupt(link.Reader)
 		socket, err := stdnet.ListenPacket("udp", "127.0.0.1:0")
@@ -342,7 +343,7 @@ func TestConnectionActualUDPAssociationDestinations(t *testing.T) {
 
 func TestConnectionNestedDispatchCountsLogicalFlowOnce(t *testing.T) {
 	var d *dispatcher.DefaultDispatcher
-	handler := &flowHandler{run: func(ctx context.Context, link *transport.Link) {
+	handler := &flowHandler{run: func(ctx context.Context, link *buf.Link) {
 		defer common.Close(link.Writer)
 		defer common.Interrupt(link.Reader)
 		outbounds := session.OutboundsFromContext(ctx)

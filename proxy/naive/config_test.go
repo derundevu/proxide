@@ -51,7 +51,7 @@ func TestValidateTransportRejectsUnimplementedSocketOptions(t *testing.T) {
 				SecuritySettings: []*serial.TypedMessage{serial.ToTypedMessage(&tls.Config{})},
 				SocketSettings:   test.socket,
 			}
-			err := ValidateTransport(stream, nil)
+			err := ValidateTransport(stream)
 			if test.valid && err != nil {
 				t.Fatal(err)
 			}

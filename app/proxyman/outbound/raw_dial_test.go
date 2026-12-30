@@ -12,7 +12,7 @@ import (
 	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol/tls/cert"
 	"github.com/xtls/xray-core/transport/internet"
-	"github.com/xtls/xray-core/transport/internet/tcp"
+	"github.com/xtls/xray-core/transport/internet/raw"
 	"github.com/xtls/xray-core/transport/internet/tls"
 )
 
@@ -58,9 +58,9 @@ func TestDialRawDoesNotDisableTLSForSubsequentDial(t *testing.T) {
 		}
 		serverResult <- nil
 	}()
-	handler := &Handler{streamSettings: &internet.MemoryStreamConfig{
-		ProtocolName:     "tcp",
-		ProtocolSettings: &tcp.Config{},
+	handler := &Handler{StreamSettings: &internet.MemoryStreamConfig{
+		ProtocolName:     "raw",
+		ProtocolSettings: &raw.Config{},
 		SecurityType:     "xray.transport.internet.tls.Config",
 		SecuritySettings: &tls.Config{ServerName: "localhost", Certificate: []*tls.Certificate{{Certificate: certPEM, Usage: tls.Certificate_AUTHORITY_VERIFY}}},
 	}}
@@ -69,7 +69,9 @@ func TestDialRawDoesNotDisableTLSForSubsequentDial(t *testing.T) {
 	destination := xnet.TCPDestination(xnet.LocalHostIP, xnet.Port(listener.Addr().(*net.TCPAddr).Port))
 	for _, dial := range []func(context.Context, xnet.Destination) (net.Conn, error){
 		func(ctx context.Context, dest xnet.Destination) (net.Conn, error) { return handler.DialRaw(ctx, dest) },
-		func(ctx context.Context, dest xnet.Destination) (net.Conn, error) { return handler.Dial(ctx, dest) },
+		func(ctx context.Context, dest xnet.Destination) (net.Conn, error) {
+			return raw.Dial(ctx, dest, handler.StreamSettings)
+		},
 	} {
 		conn, err := dial(ctx, destination)
 		if err != nil {

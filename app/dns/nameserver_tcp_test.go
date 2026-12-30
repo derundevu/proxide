@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	. "github.com/xtls/xray-core/app/dns"
-	featureDNS "github.com/xtls/xray-core/features/dns"
+	featureDNS "github.com/xtls/xray-core/app/dns/types"
 )
 
 func TestTCPLocalNameServer(t *testing.T) {

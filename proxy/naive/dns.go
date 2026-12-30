@@ -7,8 +7,8 @@ import (
 	"strings"
 
 	mdns "github.com/miekg/dns"
+	dns "github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/common/errors"
-	"github.com/xtls/xray-core/features/dns"
 )
 
 // resolveDNS is Chromium's only resolver. Only proxy-server names reach this
@@ -41,7 +41,7 @@ func (c *Client) resolveDNS(ctx context.Context, request *mdns.Msg) *mdns.Msg {
 	if question.Qtype != mdns.TypeA && question.Qtype != mdns.TypeAAAA {
 		return response
 	}
-	ips, ttl, err := c.dns.LookupIP(strings.TrimSuffix(question.Name, "."), dns.IPOption{
+	ips, ttl, err := c.dns.LookupIP(ctx, strings.TrimSuffix(question.Name, "."), dns.IPOption{
 		IPv4Enable: question.Qtype == mdns.TypeA,
 		IPv6Enable: question.Qtype == mdns.TypeAAAA,
 		FakeEnable: false,

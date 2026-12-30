@@ -11,7 +11,6 @@ import (
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/transport"
 )
 
 type cutoverObservation struct {
@@ -72,7 +71,7 @@ func (o *cutoverObserver) snapshot() []*cutoverObservation {
 	return append([]*cutoverObservation(nil), o.captures...)
 }
 
-func cutoverEcho(_ context.Context, link *transport.Link) {
+func cutoverEcho(_ context.Context, link *buf.Link) {
 	defer common.Close(link.Writer)
 	defer common.Interrupt(link.Reader)
 	for {
@@ -86,7 +85,7 @@ func cutoverEcho(_ context.Context, link *transport.Link) {
 	}
 }
 
-func cutoverRoundTrip(t *testing.T, link *transport.Link, destination net.Destination) {
+func cutoverRoundTrip(t *testing.T, link *buf.Link, destination net.Destination) {
 	t.Helper()
 	packet := buf.FromBytes([]byte("cutover"))
 	if destination.Network == net.Network_UDP {
@@ -108,7 +107,7 @@ func cutoverRoundTrip(t *testing.T, link *transport.Link, destination net.Destin
 	}
 }
 
-func closeCutoverLink(link *transport.Link) {
+func closeCutoverLink(link *buf.Link) {
 	common.Close(link.Writer)
 	common.Interrupt(link.Reader)
 }
@@ -167,7 +166,7 @@ func TestConnectionObserverCutoverDrainsOpenAdmission(t *testing.T) {
 	d, _ := flowDispatcher(t, &flowHandler{run: cutoverEcho}, nil)
 	observer := &cutoverObserver{openEntered: make(chan struct{}), openRelease: make(chan struct{})}
 	d.SetConnectionObserver(observer)
-	dispatched := make(chan *transport.Link, 1)
+	dispatched := make(chan *buf.Link, 1)
 	go func() {
 		link, _ := d.Dispatch(context.Background(), net.TCPDestination(net.LocalHostIP, 80))
 		dispatched <- link
@@ -241,7 +240,7 @@ func TestConnectionObserverConcurrentReplacement(t *testing.T) {
 	d, _ := flowDispatcher(t, &flowHandler{run: cutoverEcho}, nil)
 	const workers = 8
 	observers := make([]*cutoverObserver, workers)
-	links := make(chan *transport.Link, workers*24)
+	links := make(chan *buf.Link, workers*24)
 	var wg sync.WaitGroup
 	for worker := range workers {
 		observer := new(cutoverObserver)
@@ -275,8 +274,8 @@ func TestConnectionObserverConcurrentReplacement(t *testing.T) {
 func TestConnectionDisabledDelayedNestedDispatchNeverReattaches(t *testing.T) {
 	resume := make(chan struct{})
 	entered := make(chan struct{}, 2)
-	var dispatchChild func(context.Context, net.Destination) (*transport.Link, error)
-	handler := &flowHandler{run: func(ctx context.Context, link *transport.Link) {
+	var dispatchChild func(context.Context, net.Destination) (*buf.Link, error)
+	handler := &flowHandler{run: func(ctx context.Context, link *buf.Link) {
 		outbounds := session.OutboundsFromContext(ctx)
 		if len(outbounds) > 1 {
 			cutoverEcho(ctx, link)
