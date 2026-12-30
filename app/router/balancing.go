@@ -5,11 +5,8 @@ import (
 	sync "sync"
 
 	"github.com/xtls/xray-core/app/observatory"
-	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/app/outbound"
 	"github.com/xtls/xray-core/common/errors"
-	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/extension"
-	"github.com/xtls/xray-core/features/outbound"
 )
 
 type BalancingStrategy interface {
@@ -32,22 +29,10 @@ type ManagedBalancerCandidates struct {
 }
 
 type RoundRobinStrategy struct {
-	FallbackTag string
-
 	ctx         context.Context
-	observatory extension.Observatory
+	observatory observatory.Observatory
 	mu          sync.Mutex
 	index       int
-}
-
-func (s *RoundRobinStrategy) InjectContext(ctx context.Context) {
-	s.ctx = ctx
-	if len(s.FallbackTag) > 0 {
-		common.Must(core.RequireFeatures(s.ctx, func(observatory extension.Observatory) error {
-			s.observatory = observatory
-			return nil
-		}))
-	}
 }
 
 func (s *RoundRobinStrategy) GetPrincipleTarget(strings []string) []string {
@@ -140,28 +125,19 @@ func (b *Balancer) PickOutbound() (string, error) {
 	return tag, nil
 }
 
-func (b *Balancer) InjectContext(ctx context.Context) {
-	if contextReceiver, ok := b.strategy.(extension.ContextReceiver); ok {
-		contextReceiver.InjectContext(ctx)
-	}
-}
-
 // SelectOutbounds select outbounds with selectors of the Balancer
 func (b *Balancer) SelectOutbounds() ([]string, error) {
 	if b.candidateSource != nil {
 		return b.candidateSource.Candidates(), nil
 	}
-	hs, ok := b.ohm.(outbound.HandlerSelector)
-	if !ok {
-		return nil, errors.New("outbound.Manager is not a HandlerSelector")
+	if b.ohm == nil {
+		return nil, errors.New("outbound selector is unavailable")
 	}
-	tags := hs.Select(b.selectors)
-	return tags, nil
+	return b.ohm.Select(b.selectors), nil
 }
 
-// GetPrincipleTarget implements routing.BalancerPrincipleTarget
 func (r *Router) GetPrincipleTarget(tag string) ([]string, error) {
-	if b, ok := (*r.balancers.Load())[tag]; ok {
+	if b, ok := r.balancer(tag); ok {
 		if s, ok := b.strategy.(BalancingPrincipleTarget); ok {
 			candidates, err := b.SelectOutbounds()
 			if err != nil {
@@ -174,9 +150,8 @@ func (r *Router) GetPrincipleTarget(tag string) ([]string, error) {
 	return nil, errors.New("cannot find tag")
 }
 
-// SetOverrideTarget implements routing.BalancerOverrider
 func (r *Router) SetOverrideTarget(tag, target string) error {
-	if b, ok := (*r.balancers.Load())[tag]; ok {
+	if b, ok := r.balancer(tag); ok {
 		if b.candidateSource != nil {
 			return errors.New("managed availability candidates cannot be overridden")
 		}
@@ -186,10 +161,18 @@ func (r *Router) SetOverrideTarget(tag, target string) error {
 	return errors.New("cannot find tag")
 }
 
-// GetOverrideTarget implements routing.BalancerOverrider
 func (r *Router) GetOverrideTarget(tag string) (string, error) {
-	if b, ok := (*r.balancers.Load())[tag]; ok {
+	if b, ok := r.balancer(tag); ok {
 		return b.override.Get(), nil
 	}
 	return "", errors.New("cannot find tag")
+}
+
+func (r *Router) balancer(tag string) (*Balancer, bool) {
+	balancers := r.balancers.Load()
+	if balancers == nil {
+		return nil, false
+	}
+	balancer, ok := (*balancers)[tag]
+	return balancer, ok
 }

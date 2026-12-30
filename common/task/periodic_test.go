@@ -24,19 +24,19 @@ func TestPeriodicTaskStop(t *testing.T) {
 		time.Sleep(time.Second * 5)
 		synctest.Wait()
 		common.Must(task.Close())
-		if got := value.Load(); got != 3 {
-			t.Fatalf("configured cadence: got %d executions, want 3", got)
+		if got := value.Load(); got != 2 {
+			t.Fatalf("configured cadence: got %d executions, want 2", got)
 		}
 		time.Sleep(time.Second * 4)
 		synctest.Wait()
-		if got := value.Load(); got != 3 {
+		if got := value.Load(); got != 2 {
 			t.Fatalf("closed periodic task executed again: %d", got)
 		}
 		common.Must(task.Start())
 		time.Sleep(time.Second * 3)
 		synctest.Wait()
 		common.Must(task.Close())
-		if got := value.Load(); got != 5 {
+		if got := value.Load(); got != 3 {
 			t.Fatalf("restart did not restore configured cadence: %d", got)
 		}
 	})

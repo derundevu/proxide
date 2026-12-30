@@ -6,8 +6,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/xtls/xray-core/transport"
-	"github.com/xtls/xray-core/transport/internet"
+	"github.com/xtls/xray-core/common/buf"
 )
 
 type Client struct{}
@@ -16,7 +15,7 @@ func NewClient(context.Context, *ClientConfig) (*Client, error) {
 	return nil, fmt.Errorf("naive: Chromium outbound support is unavailable; rebuild for a supported platform with with_naive_outbound (and with_purego for dynamic loading)")
 }
 
-func (*Client) Process(context.Context, *transport.Link, internet.Dialer) error {
+func (*Client) Process(context.Context, *buf.Link) error {
 	return fmt.Errorf("naive: Chromium outbound support is unavailable")
 }
 

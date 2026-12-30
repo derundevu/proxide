@@ -15,12 +15,13 @@ import (
 	"runtime/debug"
 
 	"github.com/xtls/xray-core/common/serial"
+	"github.com/xtls/xray-core/common/version"
 )
 
-var (
-	Version_x byte = 26
-	Version_y byte = 11
-	Version_z byte = 9
+const (
+	Version_x = version.Major
+	Version_y = version.Minor
+	Version_z = version.Patch
 )
 
 var (

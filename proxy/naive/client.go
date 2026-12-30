@@ -17,7 +17,10 @@ import (
 	_ "github.com/sagernet/cronet-go/all"
 	M "github.com/sagernet/sing/common/metadata"
 	"github.com/sagernet/sing/common/uot"
+	dnstypes "github.com/xtls/xray-core/app/dns/types"
+	"github.com/xtls/xray-core/app/policy"
 	"github.com/xtls/xray-core/app/proxyman"
+	outboundhandler "github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
@@ -25,10 +28,7 @@ import (
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
-	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/dns"
-	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/transport"
+	xruntime "github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/tls"
 	"google.golang.org/protobuf/proto"
@@ -42,8 +42,9 @@ type Client struct {
 	config         *ClientConfig
 	tls            *tls.Config
 	roots          string
-	policyManager  policy.Manager
-	dns            dns.Client
+	parent         *outboundhandler.Handler
+	policyManager  *policy.Instance
+	dns            dnstypes.Client
 	domainStrategy internet.DomainStrategy
 	dialerProxy    bool
 	mu             sync.Mutex
@@ -56,7 +57,7 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 	if err := ValidateClientConfig(config); err != nil {
 		return nil, err
 	}
-	handler := session.FullHandlerFromContext(ctx)
+	handler := outboundhandler.FromContext(ctx)
 	if handler == nil || handler.SenderSettings() == nil {
 		return nil, fmt.Errorf("naive: outbound sender settings are required")
 	}
@@ -71,7 +72,7 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 	if err := ValidateSender(sender); err != nil {
 		return nil, err
 	}
-	if err := ValidateTransport(sender.StreamSettings, sender.MultiplexSettings); err != nil {
+	if err := ValidateTransport(sender.StreamSettings); err != nil {
 		return nil, err
 	}
 	security, err := sender.StreamSettings.GetEffectiveSecuritySettings()
@@ -83,9 +84,8 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	v := core.MustFromContext(ctx)
-	dnsClient, ok := v.GetFeature(dns.ClientType()).(dns.Client)
-	if !ok {
+	v := xruntime.MustFromContext(ctx)
+	if v.DNS == nil {
 		return nil, fmt.Errorf("naive: Xray DNS feature is required")
 	}
 	lifetime, cancel := context.WithCancel(ctx)
@@ -93,8 +93,9 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 		ctx: lifetime, cancel: cancel,
 		config: proto.Clone(config).(*ClientConfig),
 		tls:    tlsConfig, roots: roots,
-		policyManager: v.GetFeature(policy.ManagerType()).(policy.Manager),
-		dns:           dnsClient,
+		parent:        handler,
+		policyManager: v.Policy,
+		dns:           v.DNS,
 	}
 	if socket := sender.StreamSettings.SocketSettings; socket != nil {
 		client.domainStrategy = socket.DomainStrategy
@@ -162,15 +163,14 @@ func congestionControl(value string) cronet.QUICCongestionControl {
 
 // open serializes native stream creation against engine shutdown. Only stream
 // creation is locked; handshakes and all stream I/O remain concurrent.
-func (c *Client) open(ctx context.Context, destination M.Socksaddr, dialer internet.Dialer, source context.Context) (cronet.NaiveConn, error) {
+func (c *Client) open(ctx context.Context, destination M.Socksaddr, source context.Context) (cronet.NaiveConn, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed || c.ctx.Err() != nil {
 		return nil, stdnet.ErrClosed
 	}
 	if c.native == nil {
-		raw, ok := dialer.(rawDialer)
-		if !ok {
+		if c.parent == nil {
 			return nil, fmt.Errorf("naive: Xray dialer does not support raw Chromium sockets")
 		}
 		server := net.TCPDestination(c.config.Address.AsAddress(), net.Port(c.config.Port))
@@ -179,12 +179,9 @@ func (c *Client) open(ctx context.Context, destination M.Socksaddr, dialer inter
 			outbound.Tag = outbounds[len(outbounds)-1].Tag
 			outbound.Gateway = outbounds[len(outbounds)-1].Gateway
 		}
-		dialer.SetOutboundGateway(source, outbound)
-		adapter := &socketDialer{dialer: raw, server: server, strategy: c.domainStrategy, dialerProxy: c.dialerProxy, gateway: outbound.Gateway, tag: outbound.Tag}
+		c.parent.SetOutboundGateway(source, outbound)
+		adapter := &socketDialer{dialer: c.parent, server: server, strategy: c.domainStrategy, dialerProxy: c.dialerProxy, gateway: outbound.Gateway, tag: outbound.Tag}
 		engineContext := session.ContextWithConnectionObservationDisabled(c.ctx)
-		if sockopt := session.SockoptFromContext(source); sockopt != nil {
-			engineContext = session.ContextWithSockopt(engineContext, &session.Sockopt{Mark: sockopt.Mark})
-		}
 		client, err := cronet.NewNaiveClient(cronet.NaiveClientOptions{
 			Context:       engineContext,
 			ServerAddress: socksaddr(server),
@@ -209,7 +206,7 @@ func (c *Client) open(ctx context.Context, destination M.Socksaddr, dialer inter
 	return c.native.DialEarly(ctx, destination)
 }
 
-func (c *Client) Process(ctx context.Context, link *transport.Link, dialer internet.Dialer) error {
+func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 	outbounds := session.OutboundsFromContext(ctx)
 	if len(outbounds) == 0 || !outbounds[len(outbounds)-1].Target.IsValid() {
 		return fmt.Errorf("naive: target not specified")
@@ -225,11 +222,7 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 		return fmt.Errorf("naive: UDP requires udpOverTcp and a server supporting sing UoT v2")
 	}
 	p := c.policyManager.ForLevel(c.config.Level)
-	streamContext := ctx
-	if session.TimeoutOnlyFromContext(ctx) {
-		streamContext = session.ConnectionObservationDetachedContext(ctx)
-	}
-	streamContext, cancel := context.WithCancel(streamContext)
+	streamContext, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stopLifetime := context.AfterFunc(c.ctx, cancel)
 	defer stopLifetime()
@@ -237,7 +230,7 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 	if target.Network == net.Network_UDP {
 		destination = uot.RequestDestination(uot.Version)
 	}
-	conn, err := c.open(streamContext, destination, dialer, ctx)
+	conn, err := c.open(streamContext, destination, ctx)
 	if err != nil {
 		return err
 	}

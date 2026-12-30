@@ -48,22 +48,25 @@ base. Publish the upgraded fork only after merging the verified migration.
 For another fork-only release on the same upstream base, increment
 `ProxideRevision` instead; leave `main` unchanged.
 
-### Xray v26.11.9 compatibility
+### Xray v26.12.22 compatibility
 
-This base uses [Xray v26.11.9](https://github.com/XTLS/Xray-core/releases/tag/v26.11.9)
-with fork revision `1`, producing source version `26.11.9.1`.
+This base uses [Xray v26.12.22](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22)
+with fork revision `1`, producing source version `26.12.22.1`.
 
-- Freedom `finalRules` use `delay` and support per-rule `logLevel`; upstream
-  still accepts `blockDelay` with a deprecation warning. Review the upstream
-  safe-policy changes for MASQUE before deploying server configurations.
-- Generated log configuration now uses the canonical `logLevel` key.
-  Existing `loglevel` input is still accepted; consumers must not rely on
-  preserving the input key's spelling when re-serializing a configuration.
-- Mux writes use upstream's mutex wrapper while preserving proxide's writer
-  close/interrupt propagation and connection-observation completion.
+- Upstream removed `features/` and implicit `init()` component registration in
+  favor of explicit wiring in `core/runtime`, `core/creators.go`, and
+  `core/transports.go`.
+- `transport/internet/tcp` is now `transport/internet/raw` (`network: "tcp"`
+  still normalizes to `"raw"`), `transport/pipe` / `transport.Link` moved to
+  `common/pipe` / `buf.Link`, `proxy/blackhole` merged into `proxy/freedom`
+  firewall rules, and `common/mux` moved to `proxy/vless/multiplex` (with
+  multiplex configured under VLESS/VMess `settings.multiplex`).
+- `task.Periodic.Start()` now waits `Interval` before the first run, and
+  `naive` outbound binds directly through `app/proxyman/outbound.Handler`
+  while preserving `raw`/`tcp` validation and legacy `"mux": {"enabled": true}` rejection.
 - Android executables retain `-checklinkname=0` and use upstream's
   `-extldflags=-Wl,--pack-dyn-relocs=android`. Rebuild yaxc's `XrayCore.aar`
-  against this base; CLI archives are not a replacement for the AAR.
+  and Go wrappers against this base; CLI archives are not a replacement for the AAR.
 - Docker still uses the verified, shared geodata snapshot, not independent
   downloads from a moving upstream release.
 

@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/transport"
 )
 
 type chainedObservation struct {
@@ -27,12 +27,12 @@ func (o *chainedObservation) Finish(string)                { o.finishes.Add(1); 
 
 type delayedChainedHandler struct{ release <-chan struct{} }
 
-func (*delayedChainedHandler) Start() error                                { return nil }
-func (*delayedChainedHandler) Close() error                                { return nil }
-func (*delayedChainedHandler) Tag() string                                 { return "chain" }
-func (*delayedChainedHandler) SenderSettings() *serial.TypedMessage        { return nil }
-func (*delayedChainedHandler) ProxySettings() *serial.TypedMessage         { return nil }
-func (h *delayedChainedHandler) Dispatch(context.Context, *transport.Link) { <-h.release }
+func (*delayedChainedHandler) Start() error                          { return nil }
+func (*delayedChainedHandler) Close() error                          { return nil }
+func (*delayedChainedHandler) Tag() string                           { return "chain" }
+func (*delayedChainedHandler) SenderSettings() *serial.TypedMessage  { return nil }
+func (*delayedChainedHandler) ProxySettings() *serial.TypedMessage   { return nil }
+func (h *delayedChainedHandler) Dispatch(context.Context, *buf.Link) { <-h.release }
 
 func TestChainedDispatchRetainsObservationBeforeLaunch(t *testing.T) {
 	observation := &chainedObservation{done: make(chan struct{})}

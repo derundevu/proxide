@@ -22,7 +22,7 @@ import (
 
 	"github.com/apernet/quic-go"
 	mdns "github.com/miekg/dns"
-	featureDNS "github.com/xtls/xray-core/features/dns"
+	featureDNS "github.com/xtls/xray-core/app/dns/types"
 	xtls "github.com/xtls/xray-core/transport/internet/tls"
 )
 

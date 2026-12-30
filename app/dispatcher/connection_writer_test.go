@@ -4,18 +4,23 @@ import (
 	"io"
 	"testing"
 
-	"github.com/xtls/xray-core/app/dispatcher"
 	"github.com/xtls/xray-core/common/buf"
-	"github.com/xtls/xray-core/transport/pipe"
+	"github.com/xtls/xray-core/common/pipe"
 )
 
 type partialConnectionWriter struct{}
 
+type testStatCounter int64
+
+func (c *testStatCounter) Value() int64      { return int64(*c) }
+func (c *testStatCounter) Add(v int64) int64 { *c += testStatCounter(v); return int64(*c) }
+func (c *testStatCounter) Set(v int64) int64 { *c = testStatCounter(v); return int64(*c) }
+
 func (partialConnectionWriter) Write(p []byte) (int, error) { return min(3, len(p)), io.ErrClosedPipe }
 
 func TestConnectionBufferedStatisticsWriterPreservesKnownPrefix(t *testing.T) {
-	counter := new(TestCounter)
-	statistics := &dispatcher.SizeStatWriter{Counter: counter, Writer: &buf.BufferToBytesWriter{Writer: partialConnectionWriter{}}}
+	counter := new(testStatCounter)
+	statistics := &buf.SizeStatWriter{Counter: counter, Writer: &buf.BufferToBytesWriter{Writer: partialConnectionWriter{}}}
 	buffered := buf.NewBufferedWriter(statistics)
 	var total int64
 	incomplete := false
@@ -37,8 +42,8 @@ func TestConnectionBufferedStatisticsWriterPreservesKnownPrefix(t *testing.T) {
 func TestConnectionBufferedStatisticsPipePreservesAtomicFailure(t *testing.T) {
 	reader, writer := pipe.New()
 	defer reader.Interrupt()
-	counter := new(TestCounter)
-	statistics := &dispatcher.SizeStatWriter{Counter: counter, Writer: writer}
+	counter := new(testStatCounter)
+	statistics := &buf.SizeStatWriter{Counter: counter, Writer: writer}
 	buffered := buf.NewBufferedWriter(statistics)
 	var total int64
 	incomplete := false

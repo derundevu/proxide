@@ -1,15 +1,13 @@
 package naive
 
 import (
-	"context"
 	"fmt"
 	"strings"
 
 	"github.com/xtls/xray-core/app/proxyman"
-	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/transport/internet"
-	"github.com/xtls/xray-core/transport/internet/tcp"
+	"github.com/xtls/xray-core/transport/internet/raw"
 	"github.com/xtls/xray-core/transport/internet/tls"
 	"golang.org/x/net/http/httpguts"
 	"google.golang.org/protobuf/proto"
@@ -88,11 +86,8 @@ func ValidateSender(sender *proxyman.SenderConfig) error {
 
 // ValidateTransport rejects options that Chromium cannot honor. Supported socket
 // options remain Xray's responsibility and use the raw handler dial path.
-func ValidateTransport(stream *internet.StreamConfig, mux *proxyman.MultiplexingConfig) error {
-	if mux != nil && mux.Enabled {
-		return fmt.Errorf("naive: Mux.Cool/XUDP is unsupported; use native HTTP multiplexing and udpOverTcp")
-	}
-	if stream == nil || stream.GetEffectiveProtocol() != "tcp" {
+func ValidateTransport(stream *internet.StreamConfig) error {
+	if stream == nil || stream.GetEffectiveProtocol() != "raw" {
 		return fmt.Errorf("naive: streamSettings network must be raw/tcp")
 	}
 	if stream.Address != nil || stream.Port != 0 || len(stream.Tcpmasks) != 0 || len(stream.Udpmasks) != 0 || stream.QuicParams != nil {
@@ -120,15 +115,15 @@ func ValidateTransport(stream *internet.StreamConfig, mux *proxyman.Multiplexing
 		}
 	}
 	for _, transport := range stream.TransportSettings {
-		if transport == nil || transport.ProtocolName != "tcp" || transport.Settings == nil {
+		if transport == nil || (transport.ProtocolName != "raw" && transport.ProtocolName != "tcp") || transport.Settings == nil {
 			return fmt.Errorf("naive: non-raw transport settings are unsupported")
 		}
 		settings, err := transport.GetTypedSettings()
 		if err != nil {
 			return err
 		}
-		raw, ok := settings.(*tcp.Config)
-		if !ok || raw == nil || raw.HeaderSettings != nil || raw.AcceptProxyProtocol || len(raw.ProtoReflect().GetUnknown()) != 0 {
+		rawCfg, ok := settings.(*raw.Config)
+		if !ok || rawCfg == nil || rawCfg.HeaderSettings != nil || rawCfg.AcceptProxyProtocol || len(rawCfg.ProtoReflect().GetUnknown()) != 0 {
 			return fmt.Errorf("naive: raw header and PROXY protocol settings are unsupported")
 		}
 	}
@@ -192,10 +187,4 @@ func validateTLS(settings *tls.Config) error {
 		}
 	}
 	return nil
-}
-
-func init() {
-	common.Must(common.RegisterConfig((*ClientConfig)(nil), func(ctx context.Context, config interface{}) (interface{}, error) {
-		return NewClient(ctx, config.(*ClientConfig))
-	}))
 }

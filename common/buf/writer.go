@@ -6,9 +6,9 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
-	"github.com/xtls/xray-core/features/stats"
 )
 
 // BufferToBytesWriter is a Writer that writes alloc.Buffer into underlying writer.
@@ -288,6 +288,10 @@ func (w *BufferedWriter) Close() error {
 		return err
 	}
 	return common.Close(w.writer)
+}
+
+func (w *BufferedWriter) Interrupt() {
+	common.Interrupt(w.writer)
 }
 
 // SequentialWriter is a Writer that writes MultiBuffer sequentially into the underlying io.Writer.

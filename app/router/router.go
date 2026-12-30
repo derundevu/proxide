@@ -7,17 +7,16 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/xtls/xray-core/app/dns/types"
+	"github.com/xtls/xray-core/app/observatory"
+	"github.com/xtls/xray-core/app/outbound"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/serial"
-	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/dns"
-	"github.com/xtls/xray-core/features/outbound"
-	"github.com/xtls/xray-core/features/routing"
-	routing_dns "github.com/xtls/xray-core/features/routing/dns"
 )
 
-// Router is an implementation of routing.Router.
+// Router selects an outbound handler for a request. Its zero value disables routing rules.
 type Router struct {
 	domainStrategy Config_DomainStrategy
 	rules          atomic.Pointer[[]*Rule]
@@ -25,10 +24,10 @@ type Router struct {
 	balancers      atomic.Pointer[map[string]*Balancer]
 	dns            dns.Client
 
-	ctx        context.Context
-	ohm        outbound.Manager
-	dispatcher routing.Dispatcher
-	mu         sync.Mutex
+	ctx      context.Context
+	ohm      outbound.Manager
+	observer observatory.Observatory
+	mu       sync.Mutex
 }
 
 // Route is an implementation of routing.Route.
@@ -40,12 +39,12 @@ type Route struct {
 }
 
 // Init initializes the Router.
-func (r *Router) Init(ctx context.Context, config *Config, d dns.Client, ohm outbound.Manager, dispatcher routing.Dispatcher) error {
+func (r *Router) Init(ctx context.Context, config *Config, d dns.Client, ohm outbound.Manager, observer observatory.Observatory) error {
 	r.domainStrategy = config.DomainStrategy
 	r.dns = d
 	r.ctx = ctx
 	r.ohm = ohm
-	r.dispatcher = dispatcher
+	r.observer = observer
 
 	if config.Script != "" {
 		script, err := newScriptEngine(config.Script)
@@ -60,8 +59,10 @@ func (r *Router) Init(ctx context.Context, config *Config, d dns.Client, ohm out
 	return r.ReloadRules(config, false)
 }
 
-// PickRoute implements routing.Router.
 func (r *Router) PickRoute(ctx routing.Context) (routing.Route, error) {
+	if r.rules.Load() == nil {
+		return nil, common.ErrNoClue
+	}
 	if r.script != nil {
 		return r.script.pickRoute(ctx)
 	}
@@ -81,8 +82,10 @@ func (r *Router) PickRoute(ctx routing.Context) (routing.Route, error) {
 	return &Route{Context: ctx, outboundTag: tag, ruleTag: rule.RuleTag}, nil
 }
 
-// AddRule implements routing.Router.
 func (r *Router) AddRule(config *serial.TypedMessage, shouldAppend bool) error {
+	if r.rules.Load() == nil {
+		return common.ErrNoClue
+	}
 	inst, err := config.GetInstance()
 	if err != nil {
 		return err
@@ -112,6 +115,9 @@ func (r *Router) ReloadRulesWithCandidates(config *Config, fallbackTag string, m
 }
 
 func (r *Router) reloadRules(config *Config, shouldAppend bool, fallbackTag string, managed map[string]ManagedBalancerCandidates, aliases map[string]string) error {
+	if r.rules.Load() == nil {
+		return common.ErrNoClue
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -147,7 +153,7 @@ func (r *Router) reloadRules(config *Config, shouldAppend bool, fallbackTag stri
 		if _, found := newBalancers[rule.Tag]; found {
 			return errors.New("duplicate balancer tag")
 		}
-		balancer, err := rule.Build(r.ohm, r.dispatcher)
+		balancer, err := rule.Build(r.ctx, r.ohm, r.observer)
 		if err != nil {
 			return err
 		}
@@ -161,7 +167,6 @@ func (r *Router) reloadRules(config *Config, shouldAppend bool, fallbackTag stri
 			balancer.candidateSource = candidates.Source
 			balancer.rejectTag = candidates.RejectTag
 		}
-		balancer.InjectContext(r.ctx)
 		newBalancers[rule.Tag] = balancer
 	}
 	for tag := range managed {
@@ -186,7 +191,7 @@ func (r *Router) reloadRules(config *Config, shouldAppend bool, fallbackTag stri
 		}
 		existTags[rr.RuleTag] = true
 		if wh := rule.GetWebhook(); wh != nil {
-			notifier, err := NewWebhookNotifier(wh)
+			notifier, err := NewWebhookNotifier(r.ctx, wh)
 			if err != nil {
 				return err
 			}
@@ -217,8 +222,10 @@ func (r *Router) reloadRules(config *Config, shouldAppend bool, fallbackTag stri
 	return nil
 }
 
-// RemoveRule implements routing.Router.
 func (r *Router) RemoveRule(tag string) error {
+	if r.rules.Load() == nil {
+		return common.ErrNoClue
+	}
 	if tag == "" {
 		return errors.New("empty tag name!")
 	}
@@ -241,8 +248,10 @@ func (r *Router) RemoveRule(tag string) error {
 	return nil
 }
 
-// ListRule implements routing.Router
 func (r *Router) ListRule() []routing.Route {
+	if r.rules.Load() == nil {
+		return nil
+	}
 	rules := *r.rules.Load()
 	ruleList := make([]routing.Route, 0, len(rules))
 	for _, rule := range rules {
@@ -264,7 +273,7 @@ func (r *Router) pickRouteInternal(ctx routing.Context) (*Rule, routing.Context,
 	skipDNSResolve := ctx.GetSkipDNSResolve()
 
 	if r.domainStrategy == Config_IpOnDemand && !skipDNSResolve {
-		ctx = routing_dns.ContextWithDNSClient(ctx, r.dns)
+		ctx = contextWithDNSClient(r.ctx, ctx, r.dns)
 	}
 
 	rules := *r.rules.Load()
@@ -287,7 +296,7 @@ func (r *Router) pickRouteInternal(ctx routing.Context) (*Rule, routing.Context,
 		return nil, ctx, common.ErrNoClue
 	}
 
-	ctx = routing_dns.ContextWithDNSClient(ctx, r.dns)
+	ctx = contextWithDNSClient(r.ctx, ctx, r.dns)
 
 	// Try applying rules again if we have IPs.
 	for _, rule := range rules {
@@ -325,13 +334,10 @@ func (r *Router) Close() error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	closeWebhooks(*r.rules.Load())
+	if rules := r.rules.Load(); rules != nil {
+		closeWebhooks(*rules)
+	}
 	return nil
-}
-
-// Type implements common.HasType.
-func (*Router) Type() interface{} {
-	return routing.RouterType()
 }
 
 // GetOutboundGroupTags implements routing.Route.
@@ -348,14 +354,7 @@ func (r *Route) GetRuleTag() string {
 	return r.ruleTag
 }
 
-func init() {
-	common.Must(common.RegisterConfig((*Config)(nil), func(ctx context.Context, config interface{}) (interface{}, error) {
-		r := new(Router)
-		if err := core.RequireFeatures(ctx, func(d dns.Client, ohm outbound.Manager, dispatcher routing.Dispatcher) error {
-			return r.Init(ctx, config.(*Config), d, ohm, dispatcher)
-		}); err != nil {
-			return nil, err
-		}
-		return r, nil
-	}))
+// Enabled reports whether routing was configured.
+func (r *Router) Enabled() bool {
+	return r != nil && r.rules.Load() != nil
 }

@@ -12,17 +12,16 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/app/dispatcher"
+	appoutbound "github.com/xtls/xray-core/app/outbound"
 	outboundmanager "github.com/xtls/xray-core/app/proxyman/outbound"
+	"github.com/xtls/xray-core/app/routing"
+	"github.com/xtls/xray-core/common/buf"
 	v2net "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/net/cnc"
 	"github.com/xtls/xray-core/common/serial"
-	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/features/stats"
-	"github.com/xtls/xray-core/transport"
-	_ "github.com/xtls/xray-core/transport/internet/tagged/taggedimpl"
 )
+
+type probeTestContextKey struct{}
 
 type probeTestHandler struct {
 	tag    string
@@ -35,7 +34,7 @@ func (h *probeTestHandler) Start() error                         { return nil }
 func (h *probeTestHandler) Close() error                         { return nil }
 func (h *probeTestHandler) SenderSettings() *serial.TypedMessage { return nil }
 func (h *probeTestHandler) ProxySettings() *serial.TypedMessage  { return nil }
-func (h *probeTestHandler) Dispatch(ctx context.Context, link *transport.Link) {
+func (h *probeTestHandler) Dispatch(ctx context.Context, link *buf.Link) {
 	h.calls.Add(1)
 	conn := cnc.NewConnection(cnc.ConnectionInputMulti(link.Writer), cnc.ConnectionOutputMulti(link.Reader))
 	defer conn.Close()
@@ -44,28 +43,21 @@ func (h *probeTestHandler) Dispatch(ctx context.Context, link *transport.Link) {
 
 func newProbeTestContext(t *testing.T, handlers ...*probeTestHandler) (context.Context, *dispatcher.DefaultDispatcher, *outboundmanager.Manager) {
 	t.Helper()
-	instance, err := core.New(&core.Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { instance.Close() })
-	ctx := instance.Context()
+	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), probeTestContextKey{}, true))
+	t.Cleanup(cancel)
 	manager, err := outboundmanager.New(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = manager.Close() })
 	for _, handler := range handlers {
 		if err := manager.AddHandler(ctx, handler); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := instance.AddFeature(manager); err != nil {
-		t.Fatal(err)
-	}
+	ctx = appoutbound.ContextWithManager(ctx, manager)
 	d := new(dispatcher.DefaultDispatcher)
-	if err := d.Init(&dispatcher.Config{}, manager, nil, policy.DefaultManager{}, stats.NoopManager{}); err != nil {
-		t.Fatal(err)
-	}
+	d.Init(manager, nil, nil, nil, nil)
 	return ctx, d, manager
 }
 
@@ -81,7 +73,7 @@ func probeTestResponse(t *testing.T, status int) func(context.Context, net.Conn)
 		if request.Method != http.MethodGet || request.Host != "probe.invalid" || request.URL.Path != "/health" {
 			t.Errorf("unexpected probe request: %s %s %s", request.Method, request.Host, request.URL.Path)
 		}
-		if core.FromContext(ctx) == nil {
+		if ctx.Value(probeTestContextKey{}) == nil {
 			t.Error("probe lost its Xray context")
 		}
 		fmt.Fprintf(conn, "HTTP/1.1 %d %s\r\nContent-Length: 0\r\nLocation: http://redirect.invalid/\r\nConnection: close\r\n\r\n", status, http.StatusText(status))
@@ -128,7 +120,7 @@ type probeRemovingDispatcher struct {
 	remove func()
 }
 
-func (d *probeRemovingDispatcher) Dispatch(ctx context.Context, destination v2net.Destination) (*transport.Link, error) {
+func (d *probeRemovingDispatcher) Dispatch(ctx context.Context, destination v2net.Destination) (*buf.Link, error) {
 	d.remove()
 	return d.Dispatcher.Dispatch(ctx, destination)
 }

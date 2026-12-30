@@ -6,13 +6,12 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/xtls/xray-core/app/outbound"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/errors"
 	v2net "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/utils"
-	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/outbound"
-	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/transport/internet/tagged"
 )
 
@@ -31,12 +30,17 @@ func Probe(ctx context.Context, dispatcher routing.Dispatcher, outboundTag, prob
 	if dispatcher == nil || tagged.Dialer == nil {
 		return ProbeResult{LastErrorReason: "tagged probe dispatcher is unavailable"}
 	}
-	instance := core.FromContext(ctx)
-	if instance == nil {
+	if ctx == nil {
 		return ProbeResult{LastErrorReason: "probe requires an Xray instance context"}
 	}
-	manager, ok := instance.GetFeature(outbound.ManagerType()).(outbound.Manager)
-	if !ok {
+	var manager outbound.Manager
+	if provider, ok := dispatcher.(interface{ OutboundManager() outbound.Manager }); ok {
+		manager = provider.OutboundManager()
+	}
+	if manager == nil {
+		manager = outbound.ManagerFromContext(ctx)
+	}
+	if manager == nil {
 		return ProbeResult{LastErrorReason: "probe outbound manager is unavailable"}
 	}
 	if handler := manager.GetHandler(outboundTag); handler == nil || handler.Tag() != outboundTag {
